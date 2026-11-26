@@ -1,0 +1,51 @@
+# server image
+FROM tooldaq/core
+
+# FIXME remove gcc-devtoolset when we update to Rocky 10? needed for libpqxx v8 (c++20)
+RUN yum install -y       \
+    sudo                 \
+    procps-ng            \
+    psmisc               \
+    iputils              \
+    iproute              \
+    systemd-devel        \
+    gcc-toolset-16       \
+    && yum clean all     \
+    && rm -rf /var/cache/yum
+
+# rocky9 doesn't have sufficiently new postgres for current pg_partman
+# and we probably want a new one anyway
+RUN dnf update -y && dnf --enablerepo=crb install -y \
+    perl-IPC-Run          \
+    redhat-rpm-config     \
+    https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm \
+    && dnf install -y     \
+    postgresql18-server   \
+    postgresql18-devel    \
+    libpq-devel           \
+    openssl-devel         \
+    libcurl-devel         \
+    mod_ssl               \
+    && dnf clean all
+# don't know why openssl-devel and libcurl-devel, which are dependencies of libpq, aren't pulled in by it
+
+# FIXME remove pg-18 specialisation
+# FIXME remove devtoolset c++ specialisation
+RUN cd /opt \
+    && export PKG_CONFIG_PATH=/usr/pgsql-18/lib/pkgconfig \
+    && wget https://github.com/jtv/libpqxx/archive/refs/tags/8.0.2.tar.gz \
+    && tar zxvf 8.0.2.tar.gz \
+    && rm 8.0.2.tar.gz \
+    && cd libpqxx-8.0.2 \
+    && . /opt/rh/gcc-toolset-16/enable \
+    && mkdir install \
+    && ./configure --disable-documentation --enable-shared --prefix=/opt/libpqxx-8.0.2/install CXXFLAGS=-O3 \
+    && if [ ! -f /usr/bin/python ]; then ln -s /usr/bin/python3 /usr/bin/python; fi \
+    && make -j`nproc --all` \
+    && make install
+
+# FIXME checkout a tag
+RUN cd /opt/ToolFrameworkCore && git pull && git checkout  && make clean && make -j$(nproc)
+RUN cd /opt/ToolDAQFramework && git pull && make clean && make -j$(nproc)
+
+#ENTRYPOINT ["/bin/bash"]

@@ -1,0 +1,14 @@
+verbose 10
+daqinterface_config ./InterfaceConfig
+backup_file_path ./mm_lite_records
+fallback_file_path /tmp/mm_lite_records
+poll_timeout_ms 100
+rcv_timeout_ms 500
+rcv_hwm 10000
+conns_backlog 1000
+db_hostname localhost 
+#db_hostaddr 192.168.1.1
+db_name daq
+db_port 5432
+db_user middleman
+monitoring_period_ms 6000  # FIXME change to 60000

@@ -1,0 +1,40 @@
+# backups
+*~
+\#*#
+# thumbnails
+.DS_Store
+# objects
+*.o
+# libraries
+*.so
+*.a
+# dependency files
+*.d
+# root dictionary pcm files
+*.pcm
+# root dictionary sourcefiles
+*Dict.cxx
+*Dict.h
+# python pre-compiled modules
+*.pyc
+# data files
+*.root
+# core dumps
+core*
+# ToolFramework log files
+log.e
+log.o
+# ToolFramework UUIDs
+# and device ID
+UUID
+deviceID
+# control files
+stop
+quit
+# output records file
+mm_lite_records
+
+# the dependencies symlink
+Dependencies
+# executables
+main
