@@ -1,5 +1,5 @@
 # server image
-FROM tooldaq/core
+FROM tooldaq/libdaqinterface
 
 # FIXME remove gcc-devtoolset when we update to Rocky 10? needed for libpqxx v8 (c++20)
 RUN yum install -y       \
@@ -13,8 +13,7 @@ RUN yum install -y       \
     && yum clean all     \
     && rm -rf /var/cache/yum
 
-# rocky9 doesn't have sufficiently new postgres for current pg_partman
-# and we probably want a new one anyway
+# add crb for a newer postgres version
 RUN dnf update -y && dnf --enablerepo=crb install -y \
     perl-IPC-Run          \
     redhat-rpm-config     \
@@ -39,7 +38,7 @@ RUN cd /opt \
     && cd libpqxx-8.0.2 \
     && . /opt/rh/gcc-toolset-16/enable \
     && mkdir install \
-    && ./configure --disable-documentation --enable-shared --prefix=/opt/libpqxx-8.0.2/install CXXFLAGS=-O3 \
+    && ./configure --disable-documentation --enable-shared --prefix=/opt/libpqxx-8.0.2/install CXXFLAGS="-std=c++20 -O3" \
     && if [ ! -f /usr/bin/python ]; then ln -s /usr/bin/python3 /usr/bin/python; fi \
     && make -j`nproc --all` \
     && make install
@@ -47,5 +46,6 @@ RUN cd /opt \
 # FIXME checkout a tag
 RUN cd /opt/ToolFrameworkCore && git pull && git checkout  && make clean && make -j$(nproc)
 RUN cd /opt/ToolDAQFramework && git pull && make clean && make -j$(nproc)
+RUN cd /opt/libDAQInterface && git pull && make clean && make -j$(nproc)
 
 #ENTRYPOINT ["/bin/bash"]
