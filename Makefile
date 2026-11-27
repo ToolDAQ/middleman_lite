@@ -62,4 +62,4 @@ src/%.o :  src/%.cpp $(HEADERS)
 clean:
 	rm -f lib/*.so
 	rm -rf main
-
+	rm -f src/*.o

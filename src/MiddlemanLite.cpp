@@ -90,8 +90,7 @@ void MiddlemanLite::Configure(Store& m_variables){
 
 void MiddlemanLite::InitZmq(){
 	
-	if(ctx) delete ctx;
-	ctx = new zmq::context_t();
+	ctx = daq_inter->GetContext();
 	
 	InitZmqSocket();
 	
@@ -195,6 +194,7 @@ void MiddlemanLite::StartThreads(){
 	conn_args.connections_mtx = &connections_mtx;
 	conn_args.connections->clear();
 	conn_args.thread_mtx.lock();
+	conn_args.service_name = "";
 	
 	std::this_thread::sleep_for(std::chrono::seconds(5));
 	if(!daq_utils->CreateThread("update_conns_thread", &UpdateConnectionsThread, &conn_args)){
@@ -273,7 +273,6 @@ void MiddlemanLite::Finalise(){
 	
 	delete socket;
 	socket=nullptr;
-	delete ctx;
 	ctx = nullptr;
 	
 	delete conn;
