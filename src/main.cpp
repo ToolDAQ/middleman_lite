@@ -39,7 +39,6 @@ int main(int argc, const char* argv[]){
 		if(daq_inter.sc_vars["Quit"]->GetValue<bool>()){ printf("Quit set\n"); break; }
 		
 		// send monitoring data
-		printf("sending monitoring\n");
 		mm_lite.SendMonitoring();
 		
 		//  sleep for a bit, or until stopped

@@ -22,11 +22,12 @@ class Record {
 	std::string type;
 	std::string json;
 	bool saved;
+	bool compressed;
 	
 };
 
 // TODO finish this list
-enum class ErrEnum { NoError, Unspecified, PollFail, PollInterrupt, ContextTerm, PollThrowZmq, PollThrowStd, PollThrowGen, RecvFail, ReceiveInterrupt, TooManyParts, ReceiveThrowZmq, ReceiveThrowStd, ReceiveThrowGen, NoMessage, NewTransaction, DBConnectionErr, DBInsertError };
+enum class ErrEnum { NoError, Unspecified, PollFail, PollInterrupt, ContextTerm, PollThrowZmq, PollThrowStd, PollThrowGen, RecvFail, ReceiveInterrupt, TooManyParts, ReceiveThrowZmq, ReceiveThrowStd, ReceiveThrowGen, NoMessage, NewTransaction, DBConnectionErr, DBInsertError, DecompressError };
 
 class Error : public std::runtime_error {
 	public:
@@ -47,6 +48,7 @@ class ReceiverArgs : public Thread_args {
 	public:
 	MiddlemanLite* mm_lite=nullptr;
 	DAQInterface* daq_inter=nullptr;
+	std::string m_name;
 	zmq::message_t parts[4];
 	std::vector<Record> records;
 	std::mutex records_mtx;
@@ -62,6 +64,8 @@ class DBEntryArgs : public Thread_args {
 	std::timed_mutex thread_mtx;
 	std::chrono::time_point<std::chrono::steady_clock> last_update;
 	std::chrono::milliseconds update_period;
+	ZSTD_DCtx* zstd_dctx=nullptr;
+	
 };
 
 class UpdateConnectionsArgs : public Thread_args {
@@ -125,6 +129,11 @@ class MiddlemanLite {
 	zmq::pollitem_t poll;
 	std::mutex socket_mtx;
 	
+	ZSTD_DCtx* zstd_dctx=nullptr;
+	ZSTD_CCtx* zstd_cctx=nullptr; // don't think we need one of these...
+	ZSTD_CDict* zstd_cdict=nullptr;
+	std::string zstd_dict_file;
+	
 	std::string pqxx_connection_string;
 	pqxx::connection* conn=nullptr;
 	
@@ -143,7 +152,7 @@ class MiddlemanLite {
 	int rcv_hwm;
 	int conns_backlog;
 	int monitoring_period_ms;
-	
+	std::string m_name;
 	
 };
 

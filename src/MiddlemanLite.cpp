@@ -1,5 +1,6 @@
 #include "MiddlemanLite.h"
 #include "DAQUtilities.h"
+#include "zstd_helpers.h"
 #include <iostream>
 #include <thread>
 
@@ -8,7 +9,7 @@ using namespace ToolFramework;
 MiddlemanLite::MiddlemanLite(DAQInterface* idaq_inter) : daq_inter(idaq_inter){}
 MiddlemanLite::~MiddlemanLite(){};
 
-Record::Record(std::string ijson, std::string itype) : json(std::move(ijson)), type(std::move(itype)), saved(false){}
+Record::Record(std::string ijson, std::string itype) : json(std::move(ijson)), type(std::move(itype)), saved(false), compressed(true){}
 Record::~Record(){};
 
 void MiddlemanLite::Initialise(Store& m_variables){
@@ -22,6 +23,13 @@ void MiddlemanLite::Initialise(Store& m_variables){
 		
 		Log("Creating ZMQ socket",LOG_NOTICE);
 		InitZmq();
+		
+		Log("Creating ZSTD decompression context",LOG_NOTICE);
+		zstd_dctx = ZSTD_createDCtx();
+		//zstd_cctx = ZSTD_createCCtx();
+		//note we can create a CDict even without a dictionary; it just encapsulates the compression level
+		//std::string dictBuffer = ReadBinaryFile(zstd_dict_file);
+		//zstd_cdict = ZSTD_createCDict(dictBuffer.data(), dictBuffer.size(), compression_level);
 		
 		Log("Connecting to database",LOG_NOTICE);
 		ConnectToDB();
@@ -39,6 +47,7 @@ void MiddlemanLite::Initialise(Store& m_variables){
 		
 		daq_inter->SetActive(true);
 		main_mtx.lock();
+		m_name = daq_inter->GetDeviceName();
 		
 	} catch(std::exception& e){
 		
@@ -74,6 +83,7 @@ void MiddlemanLite::Configure(Store& m_variables){
 	m_variables.Get("db_port",dbport);
 	m_variables.Get("db_user",dbuser);
 	m_variables.Get("monitoring_period_ms",monitoring_period_ms);
+	m_variables.Get("zstd_dict_file",zstd_dict_file);
 	
 	// pass connection details to the postgres interface class
 	std::stringstream tmp;
@@ -205,6 +215,7 @@ void MiddlemanLite::StartThreads(){
 	// -------------------------
 	rcv_args.mm_lite = this;
 	rcv_args.daq_inter = daq_inter;
+	rcv_args.m_name = m_name;
 	
 	if(!daq_utils->CreateThread("receiver_thread", &ReceiveThread, &rcv_args)){
 		throw std::runtime_error("Failed to spawn Receiver thread");
@@ -218,6 +229,7 @@ void MiddlemanLite::StartThreads(){
 	db_args.thread_mtx.lock();
 	db_args.rcv_records = &rcv_args.records;
 	db_args.rcv_records_mtx = &rcv_args.records_mtx;
+	db_args.zstd_dctx = zstd_dctx;
 	
 	if(!daq_utils->CreateThread("inserter_thread", &DBEntryThread, &db_args)){
 		throw std::runtime_error("Failed to spawn DBInserter thread");
@@ -267,6 +279,10 @@ void MiddlemanLite::Finalise(){
 	FlushRecordsToFile();
 	
 	Log("Cleaning up", LOG_NOTICE);
+	
+	if(zstd_cctx) ZSTD_freeCCtx(zstd_cctx);
+	if(zstd_dctx) ZSTD_freeDCtx(zstd_dctx);
+	if(zstd_cdict) ZSTD_freeCDict(zstd_cdict);
 	
 	delete daq_utils;
 	daq_utils = nullptr;
@@ -337,7 +353,7 @@ void MiddlemanLite::SendMonitoring(){
 			std::string client_ip = aservice.second->Get<std::string>("ip");
 			std::string client_port = aservice.second->Get<std::string>("db_write");
 			
-			snprintf(buf,255,"connection to client application '%s' with uuid '%s' at ip '%s' on port '%s'\n",
+			snprintf(buf,255,"connection to client application '%s' with uuid '%s' at ip '%s' on port '%s'",
 			    client_name.c_str(), client_uuid.c_str(), client_ip.c_str(), client_port.c_str());
 			Log(buf, LOG_INFO);
 			
@@ -411,6 +427,8 @@ bool MiddlemanLite::HandleError(Error& err){
 			Log("Unhandled error type: "+std::to_string(int(err.etype)), LOG_ERR);
 	}
 	
+	return true; // for now, assume we recover everything FIXME FIXME FIXME FIXME 
+	
 	/*
 	++(m_args->monitoring_vars.polls_failed);
 	++(m_args->monitoring_vars.rcv_fails);
@@ -459,9 +477,12 @@ void MiddlemanLite::ReceiveThread(Thread_args* args){
 	// received parts are [topic, client, msg_id, json]
 	std::string_view topic((char*)m_args->parts[0].data(), m_args->parts[0].size());
 	printf("it's a message, topic is: %.*s\n",topic.length(), topic.data());
-	
 	if(topic!="W_ALARM") return;  // not interested in this message
 	printf("it's an alarm!\n");
+	
+	// discard our own alarms or we'll get into an infinite loop
+	std::string_view client((char*)m_args->parts[1].data(), m_args->parts[1].size());
+	if(client==m_args->m_name) return;
 	
 	// we give the middleman some time to process this record, so will buffer it for a while
 	std::unique_lock<std::mutex> locker(m_args->records_mtx);
@@ -540,6 +561,7 @@ void MiddlemanLite::DBEntryThread(Thread_args* args){
 	
 	DBEntryArgs* m_args = dynamic_cast<DBEntryArgs*>(args);
 	m_args->last_update = std::chrono::steady_clock::now();
+	thread_local bool ok;
 	
 	// safety check; this function gets called in Finalise, but if we didn't initialise correctly
 	// it's possible the pointers never got set properly
@@ -552,7 +574,10 @@ void MiddlemanLite::DBEntryThread(Thread_args* args){
 	try {
 		std::unique_lock<std::mutex> locker(*m_args->rcv_records_mtx);
 		
-		if(m_args->rcv_records->empty()){
+		// FIXME we need to give time to the middleman to do it's job.
+		// So skip records whose last_time is < 30 seconds from now.
+		// however this will retain messages in the buffer, so we need a generalise this check for "we did nothing"
+		if(m_args->rcv_records->empty() && m_args->records.empty()){
 			// no records - sleep for a bit, or until stopped
 			locker.unlock();
 			std::unique_lock<std::timed_mutex> timed_locker(m_args->thread_mtx, std::defer_lock);
@@ -580,10 +605,15 @@ void MiddlemanLite::DBEntryThread(Thread_args* args){
 			thread_local Error ret;
 			ret = m_args->mm_lite->ProcessRecord(m_args, RecordAction::Check, *next_record_it, &exists);
 			
-			thread_local bool ok;
+			if(ret.etype==ErrEnum::DecompressError){
+				m_args->mm_lite->Log("Error decompressing alarm: "+ret.errmsg,LOG_ERR);
+				next_record_it->saved=true; // discard it, it's corrupted
+				continue;
+			}
+			
 			if(ret.etype!=ErrEnum::NoError){
 				
-				bool ok = m_args->mm_lite->HandleError(ret);
+				ok = m_args->mm_lite->HandleError(ret);
 				
 				// if unable to recover, send alarm and stop the thread
 				if(!ok){
@@ -607,7 +637,7 @@ void MiddlemanLite::DBEntryThread(Thread_args* args){
 			
 			if(ret.etype!=ErrEnum::NoError){
 				
-				bool ok = m_args->mm_lite->HandleError(ret);
+				ok = m_args->mm_lite->HandleError(ret);
 				
 				// if unable to recover, send alarm and stop the thread
 				if(!ok){
@@ -642,10 +672,23 @@ void MiddlemanLite::DBEntryThread(Thread_args* args){
 
 Error MiddlemanLite::ProcessRecord(DBEntryArgs* m_args, RecordAction action, Record& record, bool* exists){
 	
-	thread_local pqxx::work* tx;
-	if(tx) delete tx;
+	thread_local std::string decompress_buffer;
+	if(record.compressed){
+		if(ZstdDecompress(m_args->zstd_dctx, (char*)record.json.data(), record.json.size(), decompress_buffer)){
+			record.json = decompress_buffer;
+			record.compressed=false;
+		} else {
+			return Error(ErrEnum::DecompressError, 0, decompress_buffer);
+		}
+	}
+	
+	std::unique_ptr<pqxx::work> tx; // make non-thread-local so it goes out of scope and destroys at every call
+	// we do make a new transaction for every record this way, which is not ideal.... FIXME? how?
+	// re-use it? it will timeout if idle for too long.. do we handle that as an error?
+	// FIXME how about we close the transaction on commit or error, but leave it open otherwise?
+	// then we can jsut only do tx.reset for a new one if (!tx)
 	try {
-		tx = new pqxx::work(*m_args->mm_lite->conn);
+		tx.reset(new pqxx::work(*m_args->mm_lite->conn));
 	} catch(std::exception& e){
 		return Error(ErrEnum::NewTransaction, 0, e.what());
 	}
@@ -661,7 +704,7 @@ Error MiddlemanLite::ProcessRecord(DBEntryArgs* m_args, RecordAction action, Rec
 		if(action==RecordAction::Check){
 			
 			//*exists = results.front()[0].as<bool>();
-			*exists = results.empty();
+			*exists = !(results.empty());
 			
 		} else {
 			
@@ -696,14 +739,12 @@ void MiddlemanLite::UpdateConnectionsThread(Thread_args* args){
 	std::unique_lock<std::mutex> locker2(*m_args->connections_mtx);
 	
 	int old_conn_count = m_args->mm_lite->connections.size();
-	printf("running UpdateConnections\n");
 	int new_conn_count = m_args->daq_utils->UpdateConnections(m_args->service_name, m_args->mm_lite->socket, m_args->mm_lite->connections, "", m_args->remote_port_name);
 	locker.unlock();
 	locker2.unlock();
 	
-	printf("UC: connection count %d\n",new_conn_count);
 	if(new_conn_count>old_conn_count){
-		m_args->mm_lite->Log("%d new connections made!",new_conn_count-old_conn_count);
+		m_args->mm_lite->Log(std::to_string(new_conn_count-old_conn_count)+" new connections made!",LOG_INFO);
 		m_args->mm_lite->new_clients = true;
 	}
 	
@@ -780,3 +821,6 @@ std::string MiddlemanLite::DisconnectClient(const char* client){
 	return "Disconnected "+std::string(client);
 }
 
+// don't think we have any need to compress anything. for reference
+//    std::string compress_buffer;
+//    std::pair<const char*, size_t> output = ZstdCompress(args->SCC->zstd_cctx, tmp2.data(), tmp2.size(), compress_buffer);
