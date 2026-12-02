@@ -21,13 +21,45 @@ class Record {
 	
 	std::string type;
 	std::string json;
+	std::chrono::time_point<std::chrono::steady_clock> timestamp;
 	bool saved;
 	bool compressed;
 	
 };
 
 // TODO finish this list
-enum class ErrEnum { NoError, Unspecified, PollFail, PollInterrupt, ContextTerm, PollThrowZmq, PollThrowStd, PollThrowGen, RecvFail, ReceiveInterrupt, TooManyParts, ReceiveThrowZmq, ReceiveThrowStd, ReceiveThrowGen, NoMessage, NewTransaction, DBConnectionErr, DBInsertError, DecompressError };
+// apparently this is an x-macro - c++ really needs a better way to do this
+#define LIST(X) \
+X(NoError)             \
+X(Unspecified)         \
+X(PollFail)            \
+X(PollInterrupt)       \
+X(ContextTerm)         \
+X(PollThrowZmq)        \
+X(PollThrowStd)        \
+X(PollThrowGen)        \
+X(RecvFail)            \
+X(ReceiveInterrupt)    \
+X(TooManyParts)        \
+X(ReceiveThrowZmq)     \
+X(ReceiveThrowStd)     \
+X(ReceiveThrowGen)     \
+X(NoMessage)           \
+X(NewTransaction)      \
+X(DBConnectionErr)     \
+X(DBInsertError)       \
+X(BatchSizeMismatch)   \
+X(DecompressError)     \
+X(DatabaseDown)        \
+X(WriteToFileErr)      \
+X(FileOpenError)       \
+X(Fatal)               \
+X(Retry)
+
+#define Q(x) #x,
+#define U(x) x,
+const std::vector<std::string> error_types = { LIST(Q) };
+enum class ErrEnum { LIST(U) };
 
 class Error : public std::runtime_error {
 	public:
@@ -62,8 +94,10 @@ class DBEntryArgs : public Thread_args {
 	std::mutex* rcv_records_mtx=nullptr;
 	std::vector<Record> records;
 	std::timed_mutex thread_mtx;
-	std::chrono::time_point<std::chrono::steady_clock> last_update;
-	std::chrono::milliseconds update_period;
+	std::chrono::milliseconds insert_period;
+	std::chrono::seconds insert_delay;
+	std::chrono::time_point<std::chrono::steady_clock> last_run;
+	std::chrono::seconds max_record_age;
 	ZSTD_DCtx* zstd_dctx=nullptr;
 	
 };
@@ -76,7 +110,7 @@ class UpdateConnectionsArgs : public Thread_args {
 	std::string service_name = ""; // connect to all clients advertising a db_write port
 	std::map<std::string,Store*>* connections=nullptr;
 	std::mutex* connections_mtx=nullptr;
-	std::chrono::time_point<std::chrono::steady_clock> last_update;
+	std::chrono::time_point<std::chrono::steady_clock> last_run;
 	std::chrono::milliseconds update_period;
 	std::timed_mutex thread_mtx;
 };
@@ -105,12 +139,17 @@ class MiddlemanLite {
 	void CreateSlowControls();
 	void StartThreads();
 	void Log(const std::string& msg, int level); // level is syslog level: LOG_ERR, LOG_WARNING, ...
-	bool HandleError(Error& err); // function to try to recover from errors
+	Error HandleError(Error& err); // function to try to recover from errors
 	static void UpdateConnectionsThread(Thread_args* ars);
 	static void ReceiveThread(Thread_args* args);
 	static Error ReceiveMessage(ReceiverArgs* m_args);
 	static void DBEntryThread(Thread_args* args);
-	static Error ProcessRecord(DBEntryArgs* m_args, RecordAction action, Record& record, bool* exists=nullptr);
+	static Error ProcessRecord(MiddlemanLite* mm_lite, RecordAction action, Record& record, bool* exists=nullptr);
+	static Error ProcessRecordBatch(MiddlemanLite* mm_lite, RecordAction action, std::string& batch_json, std::vector<Record*>* batch=nullptr);
+	Error ProcesRecordsOneByOne(MiddlemanLite* mm_lite, std::vector<Record*>& batch);
+	Error CheckAndInsertOneRecord(MiddlemanLite* mm_lite, Record& record);
+	static Error WriteBatchToFile(MiddlemanLite* mm_lite, std::vector<Record*>& batch);
+	static Error WriteRecordToFile(MiddlemanLite* mm_lite, Record& record);
 	void FlushRecordsToFile();
 	
 	// slow control funcs
@@ -151,6 +190,9 @@ class MiddlemanLite {
 	int rcv_timeout_ms;
 	int rcv_hwm;
 	int conns_backlog;
+	int insert_period_ms;
+	int insert_delay_s;
+	int max_record_age_s;
 	int monitoring_period_ms;
 	std::string m_name;
 	
