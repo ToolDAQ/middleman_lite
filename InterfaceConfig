@@ -23,6 +23,7 @@ alert_send_port 16244                       # local port to use for sending glob
 mon_merge_period_ms 5000                    # only send the first monitoring message with a given device and subject once per this period
 alarm_cooldown_ms 1000                      # only send the first alarm with a given device and message once per this period
 #config_name  ?????                         # if your configuration is stored in the db not under device name
+#ready_wait_ms 0                             # don't wait for the services class to connect to the middleman on construction
 multicast_send_period_ms 100
 
 

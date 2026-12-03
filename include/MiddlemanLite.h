@@ -8,6 +8,8 @@
 
 using namespace ToolFramework;
 
+const size_t MAX_DECOMPRESSED_SIZE = 10485760; // 10MB
+
 // ==================================
 // Supporting classes
 // ----------------------------------
@@ -46,6 +48,7 @@ X(ReceiveThrowStd)     \
 X(ReceiveThrowGen)     \
 X(NoMessage)           \
 X(NewTransaction)      \
+X(DBTestConnectionErr) \
 X(DBConnectionErr)     \
 X(DBInsertError)       \
 X(BatchSizeMismatch)   \
@@ -58,8 +61,8 @@ X(Retry)
 
 #define Q(x) #x,
 #define U(x) x,
-const std::vector<std::string> error_types = { LIST(Q) };
 enum class ErrEnum { LIST(U) };
+const std::vector<std::string> error_types = { LIST(Q) };
 
 class Error : public std::runtime_error {
 	public:
@@ -99,6 +102,7 @@ class DBEntryArgs : public Thread_args {
 	std::chrono::time_point<std::chrono::steady_clock> last_run;
 	std::chrono::seconds max_record_age;
 	ZSTD_DCtx* zstd_dctx=nullptr;
+	ZSTD_DDict* zstd_ddict=nullptr;
 	
 };
 
@@ -121,25 +125,27 @@ class UpdateConnectionsArgs : public Thread_args {
 
 class MiddlemanLite {
 	public:
-	MiddlemanLite(DAQInterface* DAQ_inter);
+	MiddlemanLite();
 	~MiddlemanLite();
 	
 	void Initialise(Store& m_variables);
-	bool ThreadsRunning();
+	bool CheckRunning();
 	void SendMonitoring();
 	void Finalise();
 	std::timed_mutex main_mtx;
 	
-	private:
+	//private:
 	void Configure(Store& m_variables);
+	void ConstructDAQInterface();
 	void InitZmq();
 	void InitZmqSocket();
+	void InitZstd();
 	void ConnectToDB();
-	void OpenBackupFile();
+	Error OpenBackupFile();
 	void CreateSlowControls();
 	void StartThreads();
 	void Log(const std::string& msg, int level); // level is syslog level: LOG_ERR, LOG_WARNING, ...
-	Error HandleError(Error& err); // function to try to recover from errors
+	Error HandleError(const Error& err); // function to try to recover from errors
 	static void UpdateConnectionsThread(Thread_args* ars);
 	static void ReceiveThread(Thread_args* args);
 	static Error ReceiveMessage(ReceiverArgs* m_args);
@@ -151,6 +157,7 @@ class MiddlemanLite {
 	static Error WriteBatchToFile(MiddlemanLite* mm_lite, std::vector<Record*>& batch);
 	static Error WriteRecordToFile(MiddlemanLite* mm_lite, Record& record);
 	void FlushRecordsToFile();
+	static Error TestDBConnection(MiddlemanLite* mm_lite);
 	
 	// slow control funcs
 	std::string ClearClients(const char*);
@@ -169,8 +176,9 @@ class MiddlemanLite {
 	std::mutex socket_mtx;
 	
 	ZSTD_DCtx* zstd_dctx=nullptr;
-	ZSTD_CCtx* zstd_cctx=nullptr; // don't think we need one of these...
-	ZSTD_CDict* zstd_cdict=nullptr;
+	ZSTD_DDict* zstd_ddict=nullptr;
+	//ZSTD_CCtx* zstd_cctx=nullptr;
+	//ZSTD_CDict* zstd_cdict=nullptr;
 	std::string zstd_dict_file;
 	
 	std::string pqxx_connection_string;
@@ -181,7 +189,9 @@ class MiddlemanLite {
 	DBEntryArgs db_args;
 	
 	Store monitoring_vars;
+	std::vector<size_t> error_counts;
 	
+	std::string interface_configfile;
 	std::ofstream backup_file;
 	std::string backup_file_path;
 	std::string fallback_file_path;

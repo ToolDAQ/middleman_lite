@@ -13,14 +13,7 @@ int main(int argc, const char* argv[]){
 	Store m_variables;
 	m_variables.Initialise(configfile);
 	
-	std::string interface_configfile="./InterfaceConfig";
-	m_variables.Get("daqinterface_config",interface_configfile);
-	
-	DAQInterface daq_inter(interface_configfile);
-	
-	daq_inter.SendLog("MiddlemanLite Starting");
-	
-	MiddlemanLite mm_lite(&daq_inter);
+	MiddlemanLite mm_lite;
 	mm_lite.Initialise(m_variables);
 	
 	int monitoring_period_ms = 60000;
@@ -33,10 +26,11 @@ int main(int argc, const char* argv[]){
 	// =========================
 	printf("starting main loop\n");
 	while(true){
-		// if any of the background threads have stopped, terminate
-		if(!mm_lite.ThreadsRunning()){ printf("threads not running\n"); break; }
-		// if we got a slow control stop request, terminate
-		if(daq_inter.sc_vars["Quit"]->GetValue<bool>()){ printf("Quit set\n"); break; }
+		// if any of the background threads have stopped or quit slow control recieved, terminate
+		if(!mm_lite.CheckRunning()){
+			printf("MiddlemanLite stopped\n");
+			break;
+		}
 		
 		// send monitoring data
 		mm_lite.SendMonitoring();
